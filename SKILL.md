@@ -1,9 +1,9 @@
 ---
 name: seo-content-gate
-description: Write, audit and revise Russian or English SEO content for Google and Yandex with evidence-backed editorial publication checks, morphology-aware repetition checks, anti-slop linting and optional saved-HTML diagnostics. Use for content briefs, SEO drafts, product descriptions, product catalog comparisons, batch text review or deciding whether a draft is ready to publish.
+description: Write, audit and revise Russian or English SEO content for Google and Yandex with evidence-backed editorial publication checks, morphology-aware repetition checks, anti-slop linting and optional saved-HTML diagnostics. Use for content briefs, SEO drafts, product descriptions, product catalog comparisons, internal linking with Bitrix MCP, Yandex Webmaster query analysis and period comparisons, batch text review or deciding whether a draft is ready to publish.
 license: MIT
 metadata:
-  version: "0.2.0"
+  version: "0.3.0"
 ---
 
 # SEO Content Gate
@@ -24,6 +24,12 @@ Use the user's existing project tools and approved data connections. For project
 Use `page_type: product` in each brief and read [product review](references/products.md). Supply the real title, meta description and a Markdown H1 followed by the product copy. Use the actual model identifier if available. Audit comparable products together in one CLI call to detect shared text and titles. Keep drafts and originals in different batches.
 
 Report actionable content problems separately from metadata and technical issues. For every claim about search intent, distinguish the inferred buyer task from observed queries. When rewriting, compare with the original using `--against`, explain losses and rerun the batch on the revised catalog. A clean isolated run cannot clear a lost fact or a cross-page conflict.
+
+## Bitrix MCP and Yandex Webmaster
+
+For real catalog work, rankings or internal links, read [integration workflow](references/integrations.md). Use available read-only Bitrix MCP tools to resolve mentions against active, verified product pages. Use the user's own Yandex Webmaster OAuth token only through the supported environment variable or hidden terminal prompt. Never request the token in chat or copy it to a brief. Saved snapshots and exports also work offline.
+
+Combine both inputs in the ordinary audit. For writing, select relevant observed queries and supported product relationships before drafting. For revisions, apply eligible links to the draft, review each unresolved mention, then audit the linked draft again. Keep source and draft separate. Report the date window, coverage, landing page, query, position and impressions. Distinguish missing data from zero. Never infer causation from a position change. Publishing to a CMS requires separate instructions.
 
 ## Run the deterministic checks
 

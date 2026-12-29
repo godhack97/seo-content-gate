@@ -271,6 +271,41 @@ def product_checks(profile, brief, add, index=None, label=None):
             actions[key], 'local-corpus')
 
 
+def search_context(snapshot, page, text):
+    if snapshot.get('scope') != 'WEB_LOCATION/ALL/all_regions' or snapshot.get('source') != 'Yandex Webmaster':
+        raise ValueError('Expected Yandex Webmaster organic snapshot')
+    if not page or page not in snapshot['pages']:
+        raise ValueError('Page URL absent from supplied snapshot')
+    record = snapshot['pages'][page]
+    summary = dict(start=snapshot['start'], end=snapshot['end'], status='observed' if record else 'no_row')
+    if not record:
+        return summary
+    body_terms = {lemma(w) for w in tokens(text)}
+    models = {code.casefold() for code in MODEL_ID.findall(text)}
+    queries = []
+    for row in record['queries']:
+        pos = row['position']
+        if not row['impressions'] or pos is None or not 11 <= pos <= 30:
+            continue
+        terms = sorted({w for w in tokens(row['query']) if len(w) > 2 and lemma(w) not in body_terms})
+        advice = ('Сверьте уместность темы и добавьте подтверждённый ответ, если его нет.'
+                  if terms else 'Проверьте, достаточно ли конкретно текст отвечает на запрос.')
+        unfamiliar = [code for code in MODEL_ID.findall(row['query']) if code.casefold() not in models]
+        if unfamiliar:
+            advice = 'Сверьте модель из запроса. Не переносите в описание сведения о другой модификации.'
+        queries.append(dict(**row, terms_to_review=terms, models_to_review=unfamiliar, action=advice))
+    queries.sort(key=lambda r: (-r['impressions'], r['position']))
+    return dict(**summary, **{k: v for k, v in record.items() if k != 'queries'},
+                queries=record['queries'], opportunities=queries)
+
+
+def load_catalog(path):
+    spec = importlib.util.spec_from_file_location('catalog_links', ROOT / 'scripts/catalog_links.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.Catalog(json.loads(path.read_text(encoding='utf-8-sig')))
+
+
 def protected_items(text: str) -> dict[str, set[str]]:
     return {
         'numbers': set(re.findall(r'(?<!\w)\d+(?:[.,]\d+)?(?:\s*%|\s*(?:₽|руб\.?|USD|EUR))?', text)),
@@ -291,7 +326,7 @@ def review_template(source: str, brief: dict, previous: str | None = None) -> di
 def audit(source: str, brief: dict | None = None, review: dict | None = None,
           kind: str = 'markdown', headers: dict | None = None, previous: str | None = None,
           corpus: list[tuple[str, str]] | None = None,
-          product_index=None, product_label=None) -> dict:
+          product_index=None, product_label=None, catalog=None, snapshot=None) -> dict:
     brief = brief or {}
     validate_brief(brief)
     text = prose(source, kind)
@@ -440,6 +475,17 @@ def audit(source: str, brief: dict | None = None, review: dict | None = None,
     product = brief.get('page_type') == 'product'
     if product:
         product_checks(product_profile(source, brief, kind), brief, add, product_index, product_label)
+    search = links = None
+    if snapshot is not None:
+        search = search_context(snapshot, brief.get('url'), text)
+    if catalog is not None:
+        conflict = any(f['rule'] == 'product-model-conflict' for f in findings)
+        links = catalog.plan(source, kind, brief.get('url', ''), conflict)
+        for link in links['links']:
+            add('internal-link-missing', 'warning', link['anchor'] + ' → ' + link['url'],
+                'Добавьте ссылку из черновика после проверки контекста или обоснуйте исключение.')
+        for note in links['review']:
+            add('internal-link-review', 'warning', note, 'Сверьте точную модификацию и назначение упоминания.')
     if corpus:
         def shingles(value):
             ts = tokens(value)
@@ -539,7 +585,9 @@ def audit(source: str, brief: dict | None = None, review: dict | None = None,
                       'product-shared-offer', 'product-title-model', 'brief-title-mismatch'}
     for finding in findings:
         rule = finding['rule']
-        if rule.startswith(('metadata-', 'html:missing-title', 'html:missing-description')) or rule in metadata_rules:
+        if rule.startswith('internal-link-'):
+            finding['area'] = 'links'
+        elif rule.startswith(('metadata-', 'html:missing-title', 'html:missing-description')) or rule in metadata_rules:
             finding['area'] = 'metadata'
         elif finding['origin'] == 'editorial-review':
             finding['area'] = 'editorial'
@@ -551,7 +599,7 @@ def audit(source: str, brief: dict | None = None, review: dict | None = None,
     batch_size = (product_index['size'] if product_index else 1) if product else 0
     lint_score = max(0, 100 - 25*lint_counts['blocker'] - 5*lint_counts['warning'])
     return {
-        'schema_version': '1.1', 'content_sha256': sha(source), 'brief_sha256': brief_hash(brief),
+        'schema_version': '1.2', 'yandex': search, 'internal_links': links, 'content_sha256': sha(source), 'brief_sha256': brief_hash(brief),
         'gate': status, 'gate_scope': 'editorial content publication; not search-engine approval',
         'automatic_counts': dict(lint_counts), 'automatic_issues_by_area': dict(areas),
         'product_batch_size': batch_size,
@@ -561,7 +609,7 @@ def audit(source: str, brief: dict | None = None, review: dict | None = None,
                     'keyword_matches': keyword_stats, 'title_chars': len(meta['title']), 'description_chars': len(meta['description'])},
         'findings': findings, 'metadata': meta, 'technical': technical, 'ru_style': ru_style, 'revision_comparison': revision,
         'not_checked': (['cross-product duplicates'] if batch_size == 1 else []) +
-                       ['live indexation and crawling', 'rankings and conversions', 'field Core Web Vitals',
+                       ['live indexation and crawling', 'other rankings and conversions' if search else 'rankings and conversions', 'field Core Web Vitals',
                         'web-wide originality', 'AI authorship', 'semantic truth beyond reviewer evidence',
                         'complete Google/Yandex policy coverage and site-wide context'],
     }
@@ -576,6 +624,16 @@ def markdown_report(results: list[dict]) -> str:
             lines += [f"Карточек в сравнении {result['product_batch_size']}. Замечаний по тексту {areas.get('content', 0)}, по метаданным {areas.get('metadata', 0)}.", '']
             if result['product_batch_size'] == 1:
                 lines += ['Без соседних карточек совпадения между товарами не проверены.', '']
+        stats = result['yandex']
+        if stats and stats['status'] == 'observed':
+            lines.append(f"Яндекс {stats['start']} — {stats['end']}. Показы {stats['impressions']}, клики {stats['clicks']}, средняя позиция {stats['position']}.")
+            for row in stats['opportunities']:
+                lines.append(f"- {row['query']} · позиция {row['position']} · показов {row['impressions']}. {row['action']} Слова для сверки — {', '.join(row['terms_to_review']) or 'нет'}.")
+        elif stats:
+            lines.append('Яндекс не вернул строку для этой страницы.')
+        if result['internal_links']:
+            for link in result['internal_links']['links']:
+                lines.append(f"- Предлагаемая ссылка `{link['html']}`")
         for finding in result['findings']:
             state = 'обоснованное исключение' if finding['waived'] else finding['severity']
             lines += [f"- **{state} / {finding['rule']}**: {finding['evidence']}", f"  {finding['action']}"]
@@ -595,6 +653,9 @@ def main(argv=None) -> int:
         p.add_argument('--headers', type=Path)
         p.add_argument('--against', type=Path)
         p.add_argument('--corpus', type=Path)
+        if command == 'audit':
+            p.add_argument('--catalog', type=Path)
+            p.add_argument('--yandex', type=Path)
         p.add_argument('--format', choices=['json', 'markdown'], default='json')
         p.add_argument('--output', type=Path)
     args = parser.parse_args(argv)
@@ -609,6 +670,14 @@ def main(argv=None) -> int:
         results = []
         protected_paths = {p.resolve() for p in paths}
         protected_paths.update(p.resolve() for p in [args.brief, args.review, args.against, args.headers] if p)
+        catalog = snapshot = None
+        if args.command == 'audit':
+            protected_paths.update(p.resolve() for p in (args.catalog, args.yandex) if p)
+            catalog = load_catalog(args.catalog) if args.catalog else None
+            if args.yandex:
+                snapshot = json.loads(args.yandex.read_text(encoding='utf-8-sig'))
+                if not isinstance(snapshot, dict):
+                    raise ValueError('Invalid snapshot')
         documents = []
         product_index = {'size': 0, 'matches': defaultdict(list)}
         for path in {p.resolve(): p for p in paths}.values():
@@ -633,7 +702,7 @@ def main(argv=None) -> int:
         for path, source, brief, review_path, kind in documents:
             corpus = [(p.name, read(p)) for p in sorted(args.corpus.glob('*.txt'))] if args.corpus else None
             result = audit(source, brief, json_file(review_path) if review_path else None,
-                           kind=kind, product_index=product_index, product_label=str(path),
+                           kind=kind, catalog=catalog, snapshot=snapshot, product_index=product_index, product_label=str(path),
                            headers=json_file(args.headers) if args.headers else None,
                            previous=read(args.against) if args.against else None, corpus=corpus)
             result['file'] = str(path)
