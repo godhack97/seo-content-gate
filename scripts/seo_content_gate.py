@@ -8,7 +8,8 @@ import importlib.util
 import json
 import re
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
+from itertools import islice
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -68,6 +69,13 @@ def validate_brief(brief: dict) -> None:
     for key in ['required_points', 'facts', 'keywords']:
         if key in brief and (not isinstance(brief[key], list) or not all(isinstance(v, str) for v in brief[key])):
             raise ValueError(f'brief.{key} must be an array of strings')
+    if 'model' in brief and (not isinstance(brief['model'], str) or not brief['model'].strip()):
+        raise ValueError('brief.model must be a non-empty string')
+    topics = brief.get('selection_topics', {})
+    if not isinstance(topics, dict) or any(
+            not key.strip() or not isinstance(terms, list) or not terms or
+            not all(isinstance(t, str) and t.strip() for t in terms) for key, terms in topics.items()):
+        raise ValueError('brief.selection_topics must map topics to non-empty lists of terms')
     if 'intended_indexable' in brief and not isinstance(brief['intended_indexable'], bool):
         raise ValueError('brief.intended_indexable must be boolean')
 
@@ -139,6 +147,130 @@ def load_ru_component(name):
     return module
 
 
+# Keep digits and suffixes in product identities and in comparisons of specifications.
+MODEL = r'[A-Za-zА-Яа-яЁё]{1,12}(?:-[A-Za-zА-Яа-яЁё]{0,8})?\d[\w]*(?:[-/][\w]+)*'
+MODEL_ID = re.compile(r'(?<![\w-])' + MODEL + r'(?![\w-])')
+OPENING_MODEL = re.compile(r'^(?:модель|машина|model)\s+(?:[a-zа-яё]+\s+)?(' + MODEL + r')(?![\w-])', re.I)
+ELLIPSIS = re.compile(r'(?:…|\.{3})\s*(?:$|[|–—-])')
+CATALOG_PITCH = re.compile(r'\b(?:в (?:нашем )?(?:каталоге|ассортименте) представлен\w*|'
+                           r'наш (?:каталог|магазин) предлагает|our (?:catalog|store) (?:offers|features))\b', re.I)
+
+
+def compact(value):
+    return ' '.join(value.casefold().split())
+
+
+def product_profile(source, brief, kind):
+    """Extract only the supplied product copy. A saved HTML page may have additional UI text."""
+    if kind == 'html':
+        soup = BeautifulSoup(source, 'lxml')
+        title = soup.find('title')
+        tag = soup.find('meta', attrs={'name': re.compile('^description$', re.I)})
+        heading = soup.find('h1')
+        h1 = heading.get_text(' ', strip=True) if heading else ''
+        title = title.get_text(' ', strip=True) if title else ''
+        description = str(tag.get('content', '')) if tag else ''
+        if heading:
+            heading.decompose()
+        body = prose(str(soup), kind).strip()
+    else:
+        text = source.lstrip()
+        heading = re.match(r'#\s+([^\n]+)', text)
+        h1 = heading[1].strip() if heading else ''
+        body = prose(text[heading.end():] if heading else text, kind).strip()
+        title, description = brief.get('title', ''), brief.get('description', '')
+    return dict(h1=h1, title=title, description=description, body=body)
+
+
+def product_keys(profile):
+    """Index long prose and shared metadata, retaining numbers in body comparisons."""
+    for key in ('title', 'body'):
+        value = compact(profile[key])
+        if value:
+            yield key, value
+    for sentence in sentenize(profile['body']):
+        value = compact(sentence.text)
+        if len(tokens(value)) >= 16 and not re.search(r'\d', value):
+            yield 'prose', value
+    # Compare commercial text after the model rather than delivery footers on their own.
+    desc = compact(profile['description'])
+    for match in re.finditer(r'\b(?:купить|заказать|buy|order)\b', desc):
+        words = re.findall(r'\w+', desc[match.start():])
+        if len(words) >= 10:
+            yield 'offer', ' '.join(words[:10])
+
+
+def product_checks(profile, brief, add, index=None, label=None):
+    body, title, desc = (profile[k] for k in ('body', 'title', 'description'))
+    for field, value in [('title', title), ('description', desc)]:
+        if ELLIPSIS.search(value):
+            add('product-cut-' + field, 'warning', value,
+                f'В самом {field} есть многоточие. Проверьте, сохранились ли модель и законченная мысль.')
+    quality = re.search(r'\b(?:высокого качества|high[- ]quality)\s*[.!]', body, re.I)
+    if quality:
+        add('product-vague-quality', 'info', quality[0],
+            'Проверьте, поясняется ли оценка конкретным свойством и его пользой.')
+    benefits = re.findall(r'\b(?:высок\w* качеств\w*|безупречн\w* качеств\w*|идеальн\w* выбор|'
+                          r'непревзойд[её]нн\w* \w+|лучши[йе] в сво[её]м классе|'
+                          r'perfect choice|unmatched \w+|exceptional quality)\b', body, re.I)
+    if len(set(map(compact, benefits))) >= 2 and not re.search(r'\d|\b(?:для|при|если|for|when|with)\b', body, re.I):
+        add('product-empty-praise', 'warning', ' / '.join(benefits[:3]),
+            'Несколько рекламных оценок без явного условия выбора. Укажите задачу покупателя и проверенное свойство.')
+    if not WORD.search(body):
+        add('product-empty-description', 'warning', profile['h1'] or 'Empty body',
+            'За заголовком нет описания. Проверьте наличие полезных сведений о товаре.')
+    models = MODEL_ID.findall(profile['h1'] or brief.get('query', ''))
+    model = brief.get('model') or (models[0] if len(models) == 1 else '')
+    if model:
+        pattern = re.compile(r'(?<![\w-])' + re.escape(model) + r'(?![\w-])', re.I)
+        if title and not pattern.search(title) and not ELLIPSIS.search(title):
+            add('product-title-model', 'warning', f'{model} / {title}',
+                'Проверьте, позволяет ли title отличить эту модификацию. Учтите альтернативные обозначения.')
+        opening = OPENING_MODEL.match(body)
+        if (opening and compact(opening[1]) != compact(model)
+                and not pattern.search(body)
+                and not re.search(r'\b(?:сравнен\w*|совместим\w*|вместо|versus|compatible|compared)\b', body[:180], re.I)):
+            add('product-model-conflict', 'warning', f'{model} / {opening[0]}',
+                'В начале описания названа другая модель. Сверьте назначение страницы и все характеристики.')
+    universal = re.search(r'\b(?:идеально подойд[её]т для любых|подходит абсолютно для всех|'
+                          r'perfect for (?:any|every|all))\b[^.!?\n]*', body, re.I)
+    if universal:
+        add('product-universal-claim', 'warning', universal[0],
+            'Уточните применимые задачи и ограничения вместо универсального обещания.')
+    pitch = CATALOG_PITCH.search(body)
+    if pitch and len(tokens(body[pitch.start():])) >= 60:
+        add('product-catalog-digression', 'warning', body[pitch.start():pitch.start()+160],
+            'Длинный фрагмент начинается с обзора ассортимента. Оставьте применение, условия выбора и ограничения этой модели.')
+    lines = body.splitlines()
+    for line, following in zip(lines, lines[1:]):
+        if len(tokens(line)) >= 4 and compact(line) == compact(following):
+            add('product-repeated-line', 'warning', line, 'Проверьте соседние одинаковые строки описания.')
+            break
+    normalized_body = compact(body)
+    for topic, alternatives in brief.get('selection_topics', {}).items():
+        if not any(re.search(r'(?<!\w)' + re.escape(compact(term)) + r'(?!\w)', normalized_body) for term in alternatives):
+            add('product-selection-topic', 'warning', topic,
+                'Не найдено ни одного заданного варианта в описании. Проверьте смысл и синонимы, добавляйте только известные факты.', 'brief')
+    if not index or index['size'] < 2:
+        return
+    actions = {
+        'title': 'Заголовок совпадает с другими карточками. Сохраните полную модель и отличия варианта.',
+        'body': 'Описания совпадают без учёта заголовка, регистра и пробелов. Проверьте различия модификаций.',
+        'prose': 'Длинная фраза повторяется в нескольких карточках. Сохраните обязательные оговорки, проверьте пользу общей части.',
+        'offer': 'Повторяется длинное предложение о покупке. Проверьте, раскрывает ли description условия выбора именно этого товара.',
+    }
+    emitted = set()
+    for key, value in product_keys(profile):
+        peers = index['matches'][(key, value)]
+        if len(peers) < (3 if key in {'prose', 'offer'} else 2) or key in emitted:
+            continue
+        emitted.add(key)
+        examples = list(islice((Path(p).name for p in peers if p != label), 3))
+        severity = 'info' if key == 'offer' or (key == 'prose' and not quality) else 'warning'
+        add('product-shared-' + key, severity, f'Всего {len(peers)} шт. ({", ".join(examples)}) · {value}',
+            actions[key], 'local-corpus')
+
+
 def protected_items(text: str) -> dict[str, set[str]]:
     return {
         'numbers': set(re.findall(r'(?<!\w)\d+(?:[.,]\d+)?(?:\s*%|\s*(?:₽|руб\.?|USD|EUR))?', text)),
@@ -158,7 +290,8 @@ def review_template(source: str, brief: dict, previous: str | None = None) -> di
 
 def audit(source: str, brief: dict | None = None, review: dict | None = None,
           kind: str = 'markdown', headers: dict | None = None, previous: str | None = None,
-          corpus: list[tuple[str, str]] | None = None) -> dict:
+          corpus: list[tuple[str, str]] | None = None,
+          product_index=None, product_label=None) -> dict:
     brief = brief or {}
     validate_brief(brief)
     text = prose(source, kind)
@@ -304,6 +437,9 @@ def audit(source: str, brief: dict | None = None, review: dict | None = None,
         add('metadata-truncation-review', 'info', f"title {len(meta['title'])}; description {len(meta['description'])}",
             'Проверьте отображение. Число символов — редакционный ориентир, не правило ранжирования.')
 
+    product = brief.get('page_type') == 'product'
+    if product:
+        product_checks(product_profile(source, brief, kind), brief, add, product_index, product_label)
     if corpus:
         def shingles(value):
             ts = tokens(value)
@@ -397,16 +533,35 @@ def audit(source: str, brief: dict | None = None, review: dict | None = None,
         status = 'REVISE'
     else:
         status = 'READY'
-    lint_score = max(0, 100 - 25*len(blockers) - 5*len(warnings))
+    automatic = [f for f in active if f['origin'] != 'editorial-review']
+    lint_counts = Counter(f['severity'] for f in automatic)
+    metadata_rules = {'product-cut-title', 'product-cut-description', 'product-shared-title',
+                      'product-shared-offer', 'product-title-model', 'brief-title-mismatch'}
+    for finding in findings:
+        rule = finding['rule']
+        if rule.startswith(('metadata-', 'html:missing-title', 'html:missing-description')) or rule in metadata_rules:
+            finding['area'] = 'metadata'
+        elif finding['origin'] == 'editorial-review':
+            finding['area'] = 'editorial'
+        elif rule.startswith(('html:', 'yandex-')):
+            finding['area'] = 'technical'
+        else:
+            finding['area'] = 'content'
+    areas = Counter(f['area'] for f in automatic if f['severity'] in {'warning', 'blocker'})
+    batch_size = (product_index['size'] if product_index else 1) if product else 0
+    lint_score = max(0, 100 - 25*lint_counts['blocker'] - 5*lint_counts['warning'])
     return {
-        'schema_version': '1.0', 'content_sha256': sha(source), 'brief_sha256': brief_hash(brief),
+        'schema_version': '1.1', 'content_sha256': sha(source), 'brief_sha256': brief_hash(brief),
         'gate': status, 'gate_scope': 'editorial content publication; not search-engine approval',
+        'automatic_counts': dict(lint_counts), 'automatic_issues_by_area': dict(areas),
+        'product_batch_size': batch_size,
         'lint_score': lint_score, 'lint_score_meaning': 'Local heuristic, not Google/Yandex score or AI probability.',
         'editorial': editorial, 'missing_context': missing_context,
         'metrics': {'words': len(words), 'sentences': len(sentences), 'long_sentences': len(long_sentences),
                     'keyword_matches': keyword_stats, 'title_chars': len(meta['title']), 'description_chars': len(meta['description'])},
         'findings': findings, 'metadata': meta, 'technical': technical, 'ru_style': ru_style, 'revision_comparison': revision,
-        'not_checked': ['live indexation and crawling', 'rankings and conversions', 'field Core Web Vitals',
+        'not_checked': (['cross-product duplicates'] if batch_size == 1 else []) +
+                       ['live indexation and crawling', 'rankings and conversions', 'field Core Web Vitals',
                         'web-wide originality', 'AI authorship', 'semantic truth beyond reviewer evidence',
                         'complete Google/Yandex policy coverage and site-wide context'],
     }
@@ -415,7 +570,12 @@ def audit(source: str, brief: dict | None = None, review: dict | None = None,
 def markdown_report(results: list[dict]) -> str:
     lines = ['# SEO Content Gate', '', 'Редакционный допуск к публикации; не прогноз позиций.', '']
     for result in results:
-        lines += [f"## {result['file']}", '', f"**{result['gate']}** · автоматическая оценка {result['lint_score']}/100 · редакционная оценка {result['editorial']['score'] if result['editorial']['score'] is not None else 'не проведена'}", '']
+        lines += [f"## {result['file']}", '', f"**{result['gate']}** · автоматических предупреждений {result['automatic_counts'].get('warning', 0)}, блокеров {result['automatic_counts'].get('blocker', 0)} · редакционная оценка {result['editorial']['score'] if result['editorial']['score'] is not None else 'не проведена'}", '']
+        areas = result['automatic_issues_by_area']
+        if result['product_batch_size']:
+            lines += [f"Карточек в сравнении {result['product_batch_size']}. Замечаний по тексту {areas.get('content', 0)}, по метаданным {areas.get('metadata', 0)}.", '']
+            if result['product_batch_size'] == 1:
+                lines += ['Без соседних карточек совпадения между товарами не проверены.', '']
         for finding in result['findings']:
             state = 'обоснованное исключение' if finding['waived'] else finding['severity']
             lines += [f"- **{state} / {finding['rule']}**: {finding['evidence']}", f"  {finding['action']}"]
@@ -449,7 +609,9 @@ def main(argv=None) -> int:
         results = []
         protected_paths = {p.resolve() for p in paths}
         protected_paths.update(p.resolve() for p in [args.brief, args.review, args.against, args.headers] if p)
-        for path in paths:
+        documents = []
+        product_index = {'size': 0, 'matches': defaultdict(list)}
+        for path in {p.resolve(): p for p in paths}.values():
             source = read(path)
             side_brief, side_review = path.with_suffix('.brief.json'), path.with_suffix('.review.json')
             brief_path = args.brief or (side_brief if side_brief.exists() else None)
@@ -462,9 +624,16 @@ def main(argv=None) -> int:
                     raise ValueError('review-template requires exactly one input')
                 output = review_template(source, brief, read(args.against) if args.against else None)
                 break
+            kind = 'html' if path.suffix.lower() in {'.html', '.htm'} else 'markdown'
+            documents.append((path, source, brief, review_path, kind))
+            if brief.get('page_type') == 'product':
+                product_index['size'] += 1
+                for key in dict.fromkeys(product_keys(product_profile(source, brief, kind))):
+                    product_index['matches'][key].append(str(path))
+        for path, source, brief, review_path, kind in documents:
             corpus = [(p.name, read(p)) for p in sorted(args.corpus.glob('*.txt'))] if args.corpus else None
             result = audit(source, brief, json_file(review_path) if review_path else None,
-                           kind='html' if path.suffix.lower() in {'.html', '.htm'} else 'markdown',
+                           kind=kind, product_index=product_index, product_label=str(path),
                            headers=json_file(args.headers) if args.headers else None,
                            previous=read(args.against) if args.against else None, corpus=corpus)
             result['file'] = str(path)

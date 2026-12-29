@@ -1,9 +1,9 @@
 ---
 name: seo-content-gate
-description: Write, audit and revise Russian or English SEO content for Google and Yandex with evidence-backed editorial publication checks, morphology-aware repetition checks, anti-slop linting and optional saved-HTML diagnostics. Use for content briefs, SEO drafts, batch text review or deciding whether a draft is ready to publish.
+description: Write, audit and revise Russian or English SEO content for Google and Yandex with evidence-backed editorial publication checks, morphology-aware repetition checks, anti-slop linting and optional saved-HTML diagnostics. Use for content briefs, SEO drafts, product descriptions, product catalog comparisons, batch text review or deciding whether a draft is ready to publish.
 license: MIT
 metadata:
-  version: "0.1.0"
+  version: "0.2.0"
 ---
 
 # SEO Content Gate
@@ -18,6 +18,12 @@ Produce useful, factual content and an explicit editorial publication decision. 
 - **Batch:** check each document with its own brief/review sidecars. One document passing never clears another. Return per-file decisions and the most important fixes.
 
 Use the user's existing project tools and approved data connections. For project code, respect project discovery conventions such as Symbroute. Do not publish, submit indexing requests, change CMS data or connect accounts merely because an audit suggests it.
+
+## Product pages
+
+Use `page_type: product` in each brief and read [product review](references/products.md). Supply the real title, meta description and a Markdown H1 followed by the product copy. Use the actual model identifier if available. Audit comparable products together in one CLI call to detect shared text and titles. Keep drafts and originals in different batches.
+
+Report actionable content problems separately from metadata and technical issues. For every claim about search intent, distinguish the inferred buyer task from observed queries. When rewriting, compare with the original using `--against`, explain losses and rerun the batch on the revised catalog. A clean isolated run cannot clear a lost fact or a cross-page conflict.
 
 ## Run the deterministic checks
 
@@ -56,7 +62,7 @@ Then rerun `audit`. Reviews are bound to both the source text and brief by SHA-2
 - **NEEDS_REVIEW:** automatic checks found no blocking issue, but context or editorial evidence is incomplete.
 - **READY:** this version meets the local editorial gate; clearly state the scope and untested areas. This is not approval by Google or Yandex.
 
-The editorial threshold is 80/100 with every criterion at least 3/4. Both are local defaults. The separate lint score counts active automatic warnings/blockers and must not be described as content quality, “percent SEO compliance,” or probability of AI authorship.
+The editorial threshold is 80/100 with every criterion at least 3/4. Both are local defaults. Lead with the decision and evidence. The JSON lint score counts active automatic warnings/blockers only and must not be described as content quality, “percent SEO compliance,” or probability of AI authorship.
 
 For a false-positive heuristic, record the finding ID and a substantive reason in `waivers`. Preserve the finding and rationale in the report. Observed blockers cannot be waived. Normal legal repetition, catalog terminology, quotes and literary punctuation should not be rewritten for a higher score. Keyword-density warnings are review cues, not search-engine limits.
 
