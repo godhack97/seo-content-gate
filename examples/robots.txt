@@ -1,0 +1,9 @@
+User-agent: *
+Disallow: /private/
+
+User-agent: YandexBot
+Disallow: /private/
+Disallow: /internal-search/
+
+User-agent: GPTBot
+Disallow: /

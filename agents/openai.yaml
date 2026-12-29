@@ -1,0 +1,4 @@
+interface:
+  display_name: "SEO Content Gate"
+  short_description: "SEO-тексты для Google и Яндекса: проверка и редактура"
+  default_prompt: "Используй $seo-content-gate, чтобы проверить SEO-текст, убрать нейрослоп и обосновать готовность к публикации."
