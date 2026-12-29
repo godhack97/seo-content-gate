@@ -299,6 +299,14 @@ def search_context(snapshot, page, text):
                 queries=record['queries'], opportunities=queries)
 
 
+@lru_cache(maxsize=1)
+def overlap_module():
+    spec = importlib.util.spec_from_file_location('external_overlap', ROOT / 'scripts/overlap.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def load_catalog(path):
     spec = importlib.util.spec_from_file_location('catalog_links', ROOT / 'scripts/catalog_links.py')
     module = importlib.util.module_from_spec(spec)
@@ -326,7 +334,8 @@ def review_template(source: str, brief: dict, previous: str | None = None) -> di
 def audit(source: str, brief: dict | None = None, review: dict | None = None,
           kind: str = 'markdown', headers: dict | None = None, previous: str | None = None,
           corpus: list[tuple[str, str]] | None = None,
-          product_index=None, product_label=None, catalog=None, snapshot=None) -> dict:
+          product_index=None, product_label=None, catalog=None, snapshot=None,
+          external=None, require_external=False) -> dict:
     brief = brief or {}
     validate_brief(brief)
     text = prose(source, kind)
@@ -473,8 +482,20 @@ def audit(source: str, brief: dict | None = None, review: dict | None = None,
             'Проверьте отображение. Число символов — редакционный ориентир, не правило ранжирования.')
 
     product = brief.get('page_type') == 'product'
-    if product:
-        product_checks(product_profile(source, brief, kind), brief, add, product_index, product_label)
+    profile = product_profile(source, brief, kind) if product else None
+    if profile:
+        product_checks(profile, brief, add, product_index, product_label)
+    copy = profile['body'] if profile else text
+    originality = {'sources_checked': 0, 'matches': []}
+    if external is not None:
+        originality = external.check(brief.get('url', ''), copy)
+        for hit in originality['matches']:
+            add('external-prose-match', 'warning', hit['example'] + ' — ' + hit['url'],
+                'Сверьте контекст. Сохраните точные параметры, добавьте собственное объяснение выбора товара.',
+                'local-corpus')
+            findings[-1]['sources'] = [hit['url']]
+    originality['search_phrases'] = overlap_module().probes(copy) if product or external or require_external else []
+    originality['required'] = require_external
     search = links = None
     if snapshot is not None:
         search = search_context(snapshot, brief.get('url'), text)
@@ -499,6 +520,8 @@ def audit(source: str, brief: dict | None = None, review: dict | None = None,
                     'Сверьте назначение дубля и авторство. Это сравнение предоставленного корпуса, не проверка уникальности всего интернета.', 'local-corpus')
 
     missing_context = [key for key in ['query', 'audience', 'intent', 'page_type'] if not brief.get(key)]
+    if require_external and not originality['sources_checked']:
+        missing_context.append('external_sources')
     editorial = {'score': None, 'coverage': 0, 'reviewer': None, 'issues': [], 'claim_checks': []}
     valid_review = False
     waiver_ids = set()
@@ -599,7 +622,7 @@ def audit(source: str, brief: dict | None = None, review: dict | None = None,
     batch_size = (product_index['size'] if product_index else 1) if product else 0
     lint_score = max(0, 100 - 25*lint_counts['blocker'] - 5*lint_counts['warning'])
     return {
-        'schema_version': '1.2', 'yandex': search, 'internal_links': links, 'content_sha256': sha(source), 'brief_sha256': brief_hash(brief),
+        'schema_version': '1.3', 'external_overlap': originality, 'yandex': search, 'internal_links': links, 'content_sha256': sha(source), 'brief_sha256': brief_hash(brief),
         'gate': status, 'gate_scope': 'editorial content publication; not search-engine approval',
         'automatic_counts': dict(lint_counts), 'automatic_issues_by_area': dict(areas),
         'product_batch_size': batch_size,
@@ -624,6 +647,13 @@ def markdown_report(results: list[dict]) -> str:
             lines += [f"Карточек в сравнении {result['product_batch_size']}. Замечаний по тексту {areas.get('content', 0)}, по метаданным {areas.get('metadata', 0)}.", '']
             if result['product_batch_size'] == 1:
                 lines += ['Без соседних карточек совпадения между товарами не проверены.', '']
+        checked = result['external_overlap']
+        if checked['sources_checked'] or checked['required'] or checked['search_phrases']:
+            lines.append(f"Внешних источников сопоставлено {checked['sources_checked']}. Совпадений по источникам {len(checked['matches'])}.")
+            if not checked['sources_checked']:
+                lines.append('Внешняя проверка не проведена.')
+            elif not checked['matches']:
+                lines.append('В указанных образцах длинных дословных совпадений не найдено.')
         stats = result['yandex']
         if stats and stats['status'] == 'observed':
             lines.append(f"Яндекс {stats['start']} — {stats['end']}. Показы {stats['impressions']}, клики {stats['clicks']}, средняя позиция {stats['position']}.")
@@ -654,6 +684,8 @@ def main(argv=None) -> int:
         p.add_argument('--against', type=Path)
         p.add_argument('--corpus', type=Path)
         if command == 'audit':
+            p.add_argument('--sources', type=Path)
+            p.add_argument('--require-external', action='store_true')
             p.add_argument('--catalog', type=Path)
             p.add_argument('--yandex', type=Path)
         p.add_argument('--format', choices=['json', 'markdown'], default='json')
@@ -670,9 +702,11 @@ def main(argv=None) -> int:
         results = []
         protected_paths = {p.resolve() for p in paths}
         protected_paths.update(p.resolve() for p in [args.brief, args.review, args.against, args.headers] if p)
-        catalog = snapshot = None
+        catalog = snapshot = external = None
         if args.command == 'audit':
-            protected_paths.update(p.resolve() for p in (args.catalog, args.yandex) if p)
+            protected_paths.update(p.resolve() for p in (args.catalog, args.yandex, args.sources) if p)
+            if args.sources:
+                external = overlap_module().Sources(json_file(args.sources))
             catalog = load_catalog(args.catalog) if args.catalog else None
             if args.yandex:
                 snapshot = json.loads(args.yandex.read_text(encoding='utf-8-sig'))
@@ -702,7 +736,8 @@ def main(argv=None) -> int:
         for path, source, brief, review_path, kind in documents:
             corpus = [(p.name, read(p)) for p in sorted(args.corpus.glob('*.txt'))] if args.corpus else None
             result = audit(source, brief, json_file(review_path) if review_path else None,
-                           kind=kind, catalog=catalog, snapshot=snapshot, product_index=product_index, product_label=str(path),
+                           kind=kind, external=external, require_external=args.require_external,
+                           catalog=catalog, snapshot=snapshot, product_index=product_index, product_label=str(path),
                            headers=json_file(args.headers) if args.headers else None,
                            previous=read(args.against) if args.against else None, corpus=corpus)
             result['file'] = str(path)

@@ -1,9 +1,9 @@
 ---
 name: seo-content-gate
-description: Write, audit and revise Russian or English SEO content for Google and Yandex with evidence-backed editorial publication checks, morphology-aware repetition checks, anti-slop linting and optional saved-HTML diagnostics. Use for content briefs, SEO drafts, product descriptions, product catalog comparisons, internal linking with Bitrix MCP, Yandex Webmaster query analysis and period comparisons, batch text review or deciding whether a draft is ready to publish.
+description: Write, audit and revise Russian or English SEO content for Google and Yandex with evidence-backed editorial publication checks, morphology-aware repetition checks, anti-slop linting and optional saved-HTML diagnostics. Use for content briefs, SEO drafts, product descriptions, product catalog comparisons, external duplicate checks, internal linking with Bitrix MCP, Yandex Webmaster query analysis and period comparisons, batch text review or deciding whether a draft is ready to publish.
 license: MIT
 metadata:
-  version: "0.3.0"
+  version: "0.4.0"
 ---
 
 # SEO Content Gate
@@ -24,6 +24,10 @@ Use the user's existing project tools and approved data connections. For project
 Use `page_type: product` in each brief and read [product review](references/products.md). Supply the real title, meta description and a Markdown H1 followed by the product copy. Use the actual model identifier if available. Audit comparable products together in one CLI call to detect shared text and titles. Keep drafts and originals in different batches.
 
 Report actionable content problems separately from metadata and technical issues. For every claim about search intent, distinguish the inferred buyer task from observed queries. When rewriting, compare with the original using `--against`, explain losses and rerun the batch on the revised catalog. A clean isolated run cannot clear a lost fact or a cross-page conflict.
+
+## External duplication
+
+For product writing, originality checks and prepublication review, follow [external comparisons](references/originality.md). Use search when available for published copy. For private drafts search by public model and topic only, then compare locally. Use manufacturer pages and relevant stores. Open each source to verify the passage before adding an excerpt. Run `audit` with `--sources` and `--require-external` for this check. If data are unavailable, report the gap. Never claim Internet-wide uniqueness or infer copying direction from a match.
 
 ## Bitrix MCP and Yandex Webmaster
 
