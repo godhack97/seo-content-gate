@@ -1,6 +1,6 @@
 ---
 name: seo-content-gate
-description: Write, audit and revise Russian or English SEO content for Google and Yandex with evidence-backed editorial publication checks, morphology-aware repetition checks, anti-slop linting and optional saved-HTML diagnostics. Use for content briefs, SEO drafts, product descriptions, product catalog comparisons, external duplicate checks, internal linking with Bitrix MCP, Yandex Webmaster query analysis and period comparisons, batch text review or deciding whether a draft is ready to publish.
+description: Write, audit and revise Russian or English SEO content for Google and Yandex with evidence-backed editorial publication checks, morphology-aware repetition checks, anti-slop linting and optional saved-HTML diagnostics. Use for content briefs, SEO drafts, product descriptions, product catalog comparisons, external duplicate checks, installing or connecting Bitrix Site MCP for catalog audits and internal linking, Yandex Webmaster query analysis and period comparisons, batch text review or deciding whether a draft is ready to publish.
 license: MIT
 metadata:
   version: "0.4.0"
@@ -30,6 +30,8 @@ Report actionable content problems separately from metadata and technical issues
 For product writing, originality checks and prepublication review, follow [external comparisons](references/originality.md). Use search when available for published copy. For private drafts search by public model and topic only, then compare locally. Use manufacturer pages and relevant stores. Open each source to verify the passage before adding an excerpt. Run `audit` with `--sources` and `--require-external` for this check. If data are unavailable, report the gap. Never claim Internet-wide uniqueness or infer copying direction from a match.
 
 ## Bitrix MCP and Yandex Webmaster
+
+For Bitrix setup or a live Bitrix catalog, follow [agent setup instructions](references/bitrix-setup.md). Reuse a working connection for the requested site. When installation is authorized and needed, install [Bitrix Site MCP](https://github.com/godhack97/bitrix-site-mcp), configure read access and verify one active product. An audit alone does not authorize server changes. Skip installation for offline inputs.
 
 For real catalog work, rankings or internal links, read [integration workflow](references/integrations.md). Use available read-only Bitrix MCP tools to resolve mentions against active, verified product pages. Use the user's own Yandex Webmaster OAuth token only through the supported environment variable or hidden terminal prompt. Never request the token in chat or copy it to a brief. Saved snapshots and exports also work offline.
 
